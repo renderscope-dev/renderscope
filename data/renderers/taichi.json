@@ -38,10 +38,11 @@
   "latest_release": "2025-07-31",
   "latest_release_version": "1.7.4",
   "status": "active",
-  "github_stars": 28396,
+  "github_stars": 28487,
   "github_stars_trend": [
     28315,
-    28396
+    28396,
+    28487
   ],
   "commit_activity_52w": [
     0,
@@ -98,7 +99,7 @@
     0
   ],
   "contributor_count": 232,
-  "open_issues": 924,
+  "open_issues": 925,
   "fork_count": 2389,
   "tags": [
     "programming-language",

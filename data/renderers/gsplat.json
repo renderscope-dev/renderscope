@@ -110,22 +110,13 @@
     "open_shading_language": false,
     "materialx": false
   },
-  "github_stars": 5742,
+  "github_stars": 6023,
   "github_stars_trend": [
     5473,
-    5742
+    5742,
+    6023
   ],
   "commit_activity_52w": [
-    0,
-    0,
-    1,
-    4,
-    0,
-    8,
-    7,
-    0,
-    1,
-    0,
     3,
     0,
     1,
@@ -167,11 +158,21 @@
     0,
     1,
     0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
     0
   ],
   "contributor_count": 116,
-  "open_issues": 369,
-  "fork_count": 975,
+  "open_issues": 409,
+  "fork_count": 1033,
   "integrations": [
     "Nerfstudio",
     "PyTorch"
