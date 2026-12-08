@@ -7,17 +7,30 @@ and sample count, and executes the render.
 
 Detection:  ``shutil.which("blender")`` then ``blender --version``
 Render:     ``blender [scene.blend] --background --python <script.py>``
+
+Camera placement
+----------------
+Catalog cameras (``data/scenes/*.json``) are written in the scene's own
+coordinates, which are Y-up — the convention of every interchange format the
+catalog ships (OBJ, PLY, glTF).  Blender is Z-up, and its importers rotate
+Y-up geometry into Blender space with ``(x, y, z) -> (x, -z, y)``.  The camera
+has to receive exactly the same rotation as the geometry it is meant to frame,
+or it ends up looking at empty space.  :func:`blender_camera` performs that
+conversion in plain Python, so it can be tested without Blender, and the
+render script pins every importer's axes so the two can never disagree.
 """
 
 from __future__ import annotations
 
 import logging
+import math
 import re
 import shutil
 import tempfile
 import textwrap
+from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from renderscope.adapters.base import RendererAdapter
 from renderscope.adapters.exceptions import (
@@ -73,15 +86,24 @@ _RENDER_SCRIPT_TEMPLATE = textwrap.dedent("""\
     SAMPLES = {samples}
     USE_GPU = {use_gpu}
     IS_BLEND_FILE = {is_blend}
-    CAMERA_POSITION = {camera_position!r}  # None or [x, y, z]
-    CAMERA_TARGET = {camera_target!r}      # None or [x, y, z]
-    CAMERA_UP = {camera_up!r}              # None or [x, y, z]
-    CAMERA_FOV = {camera_fov!r}            # None or float
+    # Camera and key light, already converted to Blender's Z-up world by the
+    # adapter (see renderscope.adapters.cycles.blender_camera).
+    CAMERA_MATRIX = {camera_matrix!r}            # None or 4x4 world matrix, row-major
+    CAMERA_FOV_Y = {camera_fov_y!r}              # None or vertical field of view, degrees
+    CAMERA_CLIP = {camera_clip!r}                # (near, far) clipping distances
+    KEY_LIGHT_LOCATION = {key_light_location!r}  # None or [x, y, z]
+    KEY_LIGHT_TARGET = {key_light_target!r}      # None or [x, y, z]
+    KEY_LIGHT_SIZE = {key_light_size!r}          # area-light size, scene units
+    KEY_LIGHT_POWER = {key_light_power!r}        # watts
 
     # --- Resolve output path to absolute (Blender may change CWD) ---
     OUTPUT_PATH = os.path.abspath(OUTPUT_PATH)
 
     # --- Import scene if not a .blend file ---
+    # Importers whose axes are configurable are pinned to Y-up source data, so
+    # every format receives the same (x, y, z) -> (x, -z, y) rotation the
+    # adapter applies to the camera.  glTF is Y-up by specification and is
+    # always converted this way.
     if not IS_BLEND_FILE:
         ext = os.path.splitext(SCENE_PATH)[1].lower()
         # Clear default scene
@@ -89,13 +111,15 @@ _RENDER_SCRIPT_TEMPLATE = textwrap.dedent("""\
         if ext in ('.gltf', '.glb'):
             bpy.ops.import_scene.gltf(filepath=SCENE_PATH)
         elif ext == '.obj':
-            bpy.ops.wm.obj_import(filepath=SCENE_PATH)
+            bpy.ops.wm.obj_import(filepath=SCENE_PATH, forward_axis='NEGATIVE_Z', up_axis='Y')
         elif ext == '.fbx':
-            bpy.ops.import_scene.fbx(filepath=SCENE_PATH)
+            bpy.ops.import_scene.fbx(
+                filepath=SCENE_PATH, use_manual_orientation=True, axis_forward='-Z', axis_up='Y'
+            )
         elif ext == '.stl':
-            bpy.ops.wm.stl_import(filepath=SCENE_PATH)
+            bpy.ops.wm.stl_import(filepath=SCENE_PATH, forward_axis='NEGATIVE_Z', up_axis='Y')
         elif ext == '.ply':
-            bpy.ops.wm.ply_import(filepath=SCENE_PATH)
+            bpy.ops.wm.ply_import(filepath=SCENE_PATH, forward_axis='NEGATIVE_Z', up_axis='Y')
         elif ext in ('.usd', '.usda', '.usdc', '.usdz'):
             bpy.ops.wm.usd_import(filepath=SCENE_PATH)
         elif ext == '.abc':
@@ -114,17 +138,17 @@ _RENDER_SCRIPT_TEMPLATE = textwrap.dedent("""\
         scene.collection.objects.link(cam_obj)
         scene.camera = cam_obj
 
-        if CAMERA_POSITION is not None and CAMERA_TARGET is not None:
-            pos = mathutils.Vector(CAMERA_POSITION)
-            target = mathutils.Vector(CAMERA_TARGET)
-            direction = target - pos
-            rot_quat = direction.to_track_quat('-Z', 'Y')
-            cam_obj.location = pos
-            cam_obj.rotation_euler = rot_quat.to_euler()
-            if CAMERA_FOV is not None:
+        if CAMERA_MATRIX is not None:
+            cam_obj.matrix_world = mathutils.Matrix(CAMERA_MATRIX)
+            cam_data.clip_start, cam_data.clip_end = CAMERA_CLIP
+            if CAMERA_FOV_Y is not None:
                 import math
+                # The catalog's fov is vertical.  Blender's default sensor fit
+                # (AUTO) applies the angle to the wider axis, which would
+                # narrow a landscape frame by its aspect ratio.
                 cam_data.lens_unit = 'FOV'
-                cam_data.angle = math.radians(CAMERA_FOV)
+                cam_data.sensor_fit = 'VERTICAL'
+                cam_data.angle_y = math.radians(CAMERA_FOV_Y)
         else:
             # Fallback: frame all objects
             cam_obj.location = (0, -10, 5)
@@ -146,25 +170,21 @@ _RENDER_SCRIPT_TEMPLATE = textwrap.dedent("""\
 
         # 2. Add a key light (area light above and to the side)
         key_data = bpy.data.lights.new("RenderScope_Key", 'AREA')
-        key_data.energy = 200
-        key_data.size = 3.0
+        key_data.energy = KEY_LIGHT_POWER
+        key_data.size = KEY_LIGHT_SIZE
         key_data.color = (1.0, 0.95, 0.9)
         key_obj = bpy.data.objects.new("RenderScope_Key", key_data)
         scene.collection.objects.link(key_obj)
 
-        # Position the key light relative to the camera
-        if CAMERA_POSITION is not None and CAMERA_TARGET is not None:
-            cam_pos = mathutils.Vector(CAMERA_POSITION)
-            cam_target = mathutils.Vector(CAMERA_TARGET)
-            cam_dir = (cam_target - cam_pos).normalized()
-            cam_right = cam_dir.cross(mathutils.Vector((0, 1, 0))).normalized()
-            key_pos = cam_target + mathutils.Vector((0, 3, 0)) + cam_right * 2
-            key_obj.location = key_pos
+        # Position the key light relative to the camera (computed by the
+        # adapter: above and to the right of the camera's target)
+        if KEY_LIGHT_LOCATION is not None:
+            key_obj.location = KEY_LIGHT_LOCATION
         else:
             key_obj.location = (3, -3, 5)
 
         # Point key light at scene center
-        target_pos = mathutils.Vector(CAMERA_TARGET) if CAMERA_TARGET else mathutils.Vector((0, 0, 0))
+        target_pos = mathutils.Vector(KEY_LIGHT_TARGET) if KEY_LIGHT_TARGET else mathutils.Vector((0, 0, 0))
         direction = target_pos - key_obj.location
         rot_quat = direction.to_track_quat('-Z', 'Y')
         key_obj.rotation_euler = rot_quat.to_euler()
@@ -247,6 +267,228 @@ _RENDER_SCRIPT_TEMPLATE = textwrap.dedent("""\
 
 # ANSI escape code pattern for stripping color from Blender output
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+
+
+# ---------------------------------------------------------------------------
+# Camera placement
+# ---------------------------------------------------------------------------
+
+Vec3 = tuple[float, float, float]
+Matrix4 = tuple[
+    tuple[float, float, float, float],
+    tuple[float, float, float, float],
+    tuple[float, float, float, float],
+    tuple[float, float, float, float],
+]
+
+# Mitsuba's perspective-sensor defaults, so a catalog camera clips the same
+# geometry in both renderers that place it.  Blender's own defaults (0.1, 1000)
+# would cut into small scenes and drop the far end of large ones.
+_CLIP_RANGE: tuple[float, float] = (0.01, 10000.0)
+
+# The studio key light, for scenes that bring no lights of their own: above and
+# to the right of the camera's target.  The rig was designed for a camera 10
+# units from its target (3 up, 2 right, a 3-unit 200 W area light); it is
+# scaled with the actual distance so a centimetre-scale scene and a
+# metre-scale one receive the same irradiance at the target.  Position and
+# size scale linearly with distance, power with its square.
+_KEY_LIGHT_REFERENCE_DISTANCE = 10.0
+_KEY_LIGHT_UP_OFFSET = 3.0
+_KEY_LIGHT_RIGHT_OFFSET = 2.0
+_KEY_LIGHT_SIZE = 3.0
+_KEY_LIGHT_POWER_W = 200.0
+
+_DEFAULT_UP: Vec3 = (0.0, 1.0, 0.0)
+
+
+@dataclass(frozen=True)
+class BlenderCamera:
+    """A catalog camera, and the key light placed relative to it, in Blender's Z-up world."""
+
+    matrix: Matrix4
+    """Camera world matrix, row-major."""
+
+    fov_y: float | None
+    """Vertical field of view in degrees, or ``None`` to keep Blender's default."""
+
+    key_light_location: Vec3
+    key_light_target: Vec3
+    key_light_size: float
+    key_light_power: float
+    """Watts, as Blender's area-light ``energy``."""
+
+
+def _vec3(value: object, name: str) -> Vec3:
+    if not isinstance(value, (list, tuple)) or len(value) != 3:
+        msg = f"camera {name} must be [x, y, z], got {value!r}"
+        raise ValueError(msg)
+    try:
+        x, y, z = (float(component) for component in value)
+    except (TypeError, ValueError):
+        msg = f"camera {name} must contain numbers, got {value!r}"
+        raise ValueError(msg) from None
+    if not all(math.isfinite(component) for component in (x, y, z)):
+        msg = f"camera {name} must be finite, got {value!r}"
+        raise ValueError(msg)
+    return (x, y, z)
+
+
+def _sub(a: Vec3, b: Vec3) -> Vec3:
+    return (a[0] - b[0], a[1] - b[1], a[2] - b[2])
+
+
+def _add(a: Vec3, b: Vec3) -> Vec3:
+    return (a[0] + b[0], a[1] + b[1], a[2] + b[2])
+
+
+def _scale(v: Vec3, factor: float) -> Vec3:
+    return (v[0] * factor, v[1] * factor, v[2] * factor)
+
+
+def _cross(a: Vec3, b: Vec3) -> Vec3:
+    return (
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    )
+
+
+def _normalize(v: Vec3, problem: str) -> Vec3:
+    length = math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
+    if length < 1e-12:
+        raise ValueError(problem)
+    return _scale(v, 1.0 / length)
+
+
+def y_up_to_blender(v: Vec3) -> Vec3:
+    """Rotate a point or direction from Y-up scene coordinates into Blender's Z-up world.
+
+    This is the rotation Blender's importers apply to Y-up data
+    (``forward_axis='NEGATIVE_Z', up_axis='Y'``, and always for glTF): scene
+    ``+Y`` becomes Blender ``+Z`` and scene ``-Z`` becomes Blender ``+Y``.
+    """
+    x, y, z = v
+    return (x, -z, y)
+
+
+def look_at_matrix(position: Vec3, target: Vec3, up: Vec3) -> Matrix4:
+    """World matrix for a Blender camera at *position* looking at *target*.
+
+    Blender cameras look down their local ``-Z`` axis with local ``+Y``
+    pointing up, so the rotation's columns are (right, true up, -forward).
+    *up* need not be perpendicular to the viewing direction; it only chooses
+    the camera's roll.
+
+    Raises:
+        ValueError: If *position* and *target* coincide, or *up* is parallel
+            to the viewing direction (the roll is then undefined).
+    """
+    forward = _normalize(_sub(target, position), "camera position and look_at coincide")
+    right = _normalize(_cross(forward, up), "camera up vector is parallel to its viewing direction")
+    true_up = _cross(right, forward)
+    return (
+        (right[0], true_up[0], -forward[0], position[0]),
+        (right[1], true_up[1], -forward[1], position[1]),
+        (right[2], true_up[2], -forward[2], position[2]),
+        (0.0, 0.0, 0.0, 1.0),
+    )
+
+
+def blender_camera(extra: dict[str, Any]) -> BlenderCamera | None:
+    """Translate the catalog camera in ``RenderSettings.extra`` into Blender terms.
+
+    The benchmark runner copies a scene's catalog camera into
+    ``camera_position``, ``camera_target``, ``camera_up`` and ``camera_fov``.
+    Those are Y-up scene coordinates, and ``camera_fov`` is the *vertical*
+    field of view (``schemas/scene.schema.json``).  Everything returned here
+    is already rotated into Blender's Z-up world, ready to assign.
+
+    Imported scenes are rotated into that world by the importer.  A ``.blend``
+    scene is already in it and normally carries its own camera, so this
+    camera is only used for one that lacks one; the catalog describes such a
+    scene in the same Y-up terms as its interchange exports, so the same
+    conversion applies.
+
+    Returns:
+        ``None`` when no camera position and target were supplied.
+
+    Raises:
+        ValueError: If the camera is malformed or degenerate.
+    """
+    raw_position = extra.get("camera_position")
+    raw_target = extra.get("camera_target")
+    if raw_position is None or raw_target is None:
+        return None
+
+    position = _vec3(raw_position, "position")
+    target = _vec3(raw_target, "look_at")
+    raw_up = extra.get("camera_up")
+    up = _DEFAULT_UP if raw_up is None else _vec3(raw_up, "up")
+
+    raw_fov = extra.get("camera_fov")
+    fov_y: float | None = None
+    if raw_fov is not None:
+        msg = f"camera fov must be between 0 and 180 degrees, got {raw_fov!r}"
+        try:
+            fov_y = float(raw_fov)
+        except (TypeError, ValueError):
+            raise ValueError(msg) from None
+        if not 0.0 < fov_y < 180.0:
+            raise ValueError(msg)
+
+    # Validates the camera, and gives the key light's frame in scene terms.
+    up_unit = _normalize(up, "camera up vector is zero")
+    view = _sub(target, position)
+    forward = _normalize(view, "camera position and look_at coincide")
+    right = _normalize(
+        _cross(forward, up_unit), "camera up vector is parallel to its viewing direction"
+    )
+    scale = math.hypot(*view) / _KEY_LIGHT_REFERENCE_DISTANCE
+    key_light = _add(
+        _add(target, _scale(up_unit, _KEY_LIGHT_UP_OFFSET * scale)),
+        _scale(right, _KEY_LIGHT_RIGHT_OFFSET * scale),
+    )
+
+    return BlenderCamera(
+        matrix=look_at_matrix(
+            y_up_to_blender(position), y_up_to_blender(target), y_up_to_blender(up)
+        ),
+        fov_y=fov_y,
+        key_light_location=y_up_to_blender(key_light),
+        key_light_target=y_up_to_blender(target),
+        key_light_size=_KEY_LIGHT_SIZE * scale,
+        key_light_power=_KEY_LIGHT_POWER_W * scale * scale,
+    )
+
+
+def build_render_script(
+    *,
+    scene_path: Path,
+    output_path: Path,
+    width: int,
+    height: int,
+    samples: int,
+    use_gpu: bool,
+    is_blend: bool,
+    camera: BlenderCamera | None,
+) -> str:
+    """Render the Blender-side Python script for one render."""
+    return _RENDER_SCRIPT_TEMPLATE.format(
+        scene_path=str(scene_path),
+        output_path=str(output_path),
+        width=width,
+        height=height,
+        samples=samples,
+        use_gpu=use_gpu,
+        is_blend=is_blend,
+        camera_matrix=None if camera is None else camera.matrix,
+        camera_fov_y=None if camera is None else camera.fov_y,
+        camera_clip=_CLIP_RANGE,
+        key_light_location=None if camera is None else camera.key_light_location,
+        key_light_target=None if camera is None else camera.key_light_target,
+        key_light_size=_KEY_LIGHT_SIZE if camera is None else camera.key_light_size,
+        key_light_power=_KEY_LIGHT_POWER_W if camera is None else camera.key_light_power,
+    )
 
 
 class CyclesAdapter(RendererAdapter):
@@ -344,25 +586,24 @@ class CyclesAdapter(RendererAdapter):
         # Ensure output directory exists
         output_path.parent.mkdir(parents=True, exist_ok=True)
 
-        # Extract camera info from settings.extra (passed by BenchmarkRunner)
-        camera_position = settings.extra.get("camera_position")
-        camera_target = settings.extra.get("camera_target")
-        camera_up = settings.extra.get("camera_up")
-        camera_fov = settings.extra.get("camera_fov")
+        # The catalog camera (passed by BenchmarkRunner in settings.extra),
+        # rotated into Blender's world the same way the importer rotates the
+        # geometry.
+        try:
+            camera = blender_camera(settings.extra)
+        except ValueError as exc:
+            raise RenderError(self.display_name, f"Invalid scene camera: {exc}") from exc
 
         # Generate the render script
-        script_content = _RENDER_SCRIPT_TEMPLATE.format(
-            scene_path=str(scene_path),
-            output_path=str(output_path),
+        script_content = build_render_script(
+            scene_path=scene_path,
+            output_path=output_path,
             width=settings.width,
             height=settings.height,
             samples=samples,
             use_gpu=settings.gpu,
             is_blend=is_blend,
-            camera_position=camera_position,
-            camera_target=camera_target,
-            camera_up=camera_up,
-            camera_fov=camera_fov,
+            camera=camera,
         )
 
         # Write script to temp file (cleaned up in finally)

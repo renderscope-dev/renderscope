@@ -80,7 +80,9 @@ _CHECKPOINT_RE = re.compile(r"_(\d+)spp_\d+spp\.exr$")
 # The machine these runs were measured on.  Records written before the CPU
 # detection fix identify it only as "arm" (``platform.processor()`` on Apple
 # Silicon), so the profile is stated here rather than derived from them.  Runs
-# recorded since then carry a real CPU model and need no override.
+# recorded since then carry a real CPU model and need no override.  The ``os``
+# below is only a fallback: each run's own reported OS is published instead
+# (see ``_hardware_for``).
 _HARDWARE_PROFILE = CanonicalHardware(
     id="m5max",
     label="Apple M5 Max",
@@ -90,6 +92,21 @@ _HARDWARE_PROFILE = CanonicalHardware(
     ram_gb=64,
     os="macOS 26.3.1",
 )
+
+
+def _hardware_for(record: dict[str, Any]) -> CanonicalHardware:
+    """The machine profile, with the operating system the run itself reported.
+
+    The profile fixes the machine's identity, which records from before the CPU
+    detection fix cannot supply.  The OS is a property of the run, not of the
+    machine — it changes with every system update — so a run that recorded one
+    is published with it rather than with the version the profile was written
+    against.
+    """
+    recorded_os = (record.get("hardware") or {}).get("os")
+    if isinstance(recorded_os, str) and recorded_os.strip():
+        return _HARDWARE_PROFILE.model_copy(update={"os": recorded_os.strip()}, deep=True)
+    return _HARDWARE_PROFILE.model_copy(deep=True)
 
 
 def _load_json(path: Path) -> Any:
@@ -214,7 +231,7 @@ def _build_web_benchmark(
         renderer_version=str(record.get("renderer_version", "")),
         scene=scene,
         timestamp=timestamp,
-        hardware=_HARDWARE_PROFILE.model_copy(deep=True),
+        hardware=_hardware_for(record),
         settings=CanonicalSettings(
             resolution=(width, height),
             samples_per_pixel=primary.samples,

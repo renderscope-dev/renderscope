@@ -1,20 +1,20 @@
 [
   {
-    "id": "sponza-blender-cycles-2026-03-21",
+    "id": "sponza-blender-cycles-2026-12-08",
     "renderer": "blender-cycles",
     "renderer_version": "4.4.3",
     "scene": "sponza",
-    "timestamp": "2026-03-21T23:48:47.974569+00:00",
+    "timestamp": "2026-12-08T15:12:58.395136+00:00",
     "hardware": {
-      "cpu": "arm",
+      "cpu": "Apple M5 Max",
       "cpu_cores_physical": 18,
       "cpu_cores_logical": 18,
       "ram_gb": 64.0,
       "gpu": "Apple M5 Max",
       "gpu_vram_gb": null,
-      "os": "macOS 26.3.1",
-      "python_version": "3.14.3",
-      "renderscope_version": "0.1.0",
+      "os": "macOS 27.0.1",
+      "python_version": "3.14.7",
+      "renderscope_version": "1.0.0",
       "optional_deps": []
     },
     "settings": {
@@ -23,18 +23,18 @@
       "samples": 1024,
       "time_budget": null,
       "threads": null,
-      "gpu": true,
+      "gpu": false,
       "extra": {
         "timeout": 600.0,
         "max_bounces": 8,
         "camera_position": [
-          -10.0,
-          2.0,
+          -1000.0,
+          200.0,
           0.0
         ],
         "camera_target": [
           0.0,
-          2.0,
+          200.0,
           0.0
         ],
         "camera_up": [
@@ -49,26 +49,26 @@
       "renderer": "blender-cycles",
       "scene": "sponza",
       "output_path": "renderscope-results/sponza/blender-cycles_1024spp_1024spp.exr",
-      "render_time_seconds": 174.16167945800044,
-      "peak_memory_mb": 2184.59375,
+      "render_time_seconds": 146.6562671670108,
+      "peak_memory_mb": 2177.078125,
       "settings": {
         "width": 1920,
         "height": 1080,
         "samples": 1024,
         "time_budget": null,
         "threads": null,
-        "gpu": true,
+        "gpu": false,
         "extra": {
           "timeout": 600.0,
           "max_bounces": 8,
           "camera_position": [
-            -10.0,
-            2.0,
+            -1000.0,
+            200.0,
             0.0
           ],
           "camera_target": [
             0.0,
-            2.0,
+            200.0,
             0.0
           ],
           "camera_up": [
@@ -80,24 +80,24 @@
         }
       },
       "hardware": {
-        "cpu": "arm",
+        "cpu": "Apple M5 Max",
         "cpu_cores_physical": 18,
         "cpu_cores_logical": 18,
         "ram_gb": 64.0,
         "gpu": "Apple M5 Max",
         "gpu_vram_gb": null,
-        "os": "macOS 26.3.1",
-        "python_version": "3.14.3",
-        "renderscope_version": "0.1.0",
+        "os": "macOS 27.0.1",
+        "python_version": "3.14.7",
+        "renderscope_version": "1.0.0",
         "optional_deps": []
       },
-      "timestamp": "2026-03-21T23:48:47.974194+00:00",
+      "timestamp": "2026-12-08T15:12:58.394758+00:00",
       "metadata": {
         "binary": "blender",
         "blender_version": "4.4.3",
         "exit_code": 0,
-        "gpu_backend": "CPU (fallback)",
-        "gpu_enabled": true,
+        "gpu_backend": "CPU",
+        "gpu_enabled": false,
         "samples": 1024,
         "is_blend_file": false
       }
@@ -106,37 +106,37 @@
     "convergence": [
       {
         "samples": 1,
-        "time": 3.6054784579991974,
+        "time": 3.317739417019766,
         "psnr": null,
         "ssim": null
       },
       {
         "samples": 4,
-        "time": 4.307043333001275,
+        "time": 4.446449332986958,
         "psnr": null,
         "ssim": null
       },
       {
         "samples": 16,
-        "time": 7.032084458998725,
+        "time": 9.05403466601274,
         "psnr": null,
         "ssim": null
       },
       {
         "samples": 64,
-        "time": 18.52117208299933,
+        "time": 28.13763670800836,
         "psnr": null,
         "ssim": null
       },
       {
         "samples": 256,
-        "time": 61.16790379200029,
+        "time": 72.61067104199901,
         "psnr": null,
         "ssim": null
       },
       {
         "samples": 1024,
-        "time": 174.16167945800044,
+        "time": 146.6562671670108,
         "psnr": null,
         "ssim": null
       }

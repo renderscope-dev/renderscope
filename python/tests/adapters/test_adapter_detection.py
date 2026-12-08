@@ -154,6 +154,42 @@ class TestMitsubaAdapter:
         ):
             adapter.render(scene, tmp_path / "out.exr", RenderSettings())
 
+    def test_mesh_scene_camera_is_vertical_fov_with_catalog_up(self, tmp_path: Path) -> None:
+        """The catalog's fov is vertical (Mitsuba defaults to fov_axis "x") and its up is honoured."""
+        from pathlib import Path
+
+        adapter = self._make_adapter()
+        scene = tmp_path / "box.obj"
+        scene.write_text("v 0 0 0\n", encoding="utf-8")
+        output = tmp_path / "out.exr"
+
+        mi_mock = MagicMock()
+        mi_mock.variants.return_value = ["scalar_rgb"]
+        mi_mock.Bitmap.return_value.write.side_effect = lambda path: Path(path).write_bytes(b"x")
+        settings = RenderSettings(
+            width=320,
+            height=180,
+            samples=4,
+            extra={
+                "camera_position": [0, 1, 6.8],
+                "camera_target": [0, 1, 0],
+                "camera_up": [1, 0, 0],
+                "camera_fov": 19.5,
+            },
+        )
+        with (
+            patch.object(type(adapter), "detect", return_value="3.8.0"),
+            patch.dict("sys.modules", {"mitsuba": mi_mock}),
+        ):
+            adapter.render(scene, output, settings)
+
+        sensor = mi_mock.load_dict.call_args.args[0]["sensor"]
+        assert sensor["fov_axis"] == "y"
+        assert sensor["fov"] == 19.5
+        mi_mock.ScalarTransform4f.look_at.assert_called_once_with(
+            origin=[0, 1, 6.8], target=[0, 1, 0], up=[1, 0, 0]
+        )
+
     def test_select_variant_gpu(self) -> None:
         from renderscope.adapters.mitsuba import MitsubaAdapter
 
@@ -266,20 +302,19 @@ class TestCyclesAdapter:
             adapter.render(scene, tmp_path / "out.png", RenderSettings())
 
     def test_render_script_template_is_valid_python(self) -> None:
-        from renderscope.adapters.cycles import _RENDER_SCRIPT_TEMPLATE
+        from pathlib import Path
 
-        script = _RENDER_SCRIPT_TEMPLATE.format(
-            scene_path="/tmp/scene.blend",
-            output_path="/tmp/out.png",
+        from renderscope.adapters.cycles import build_render_script
+
+        script = build_render_script(
+            scene_path=Path("/tmp/scene.blend"),
+            output_path=Path("/tmp/out.png"),
             width=1920,
             height=1080,
             samples=128,
             use_gpu=False,
             is_blend=True,
-            camera_position=None,
-            camera_target=None,
-            camera_up=None,
-            camera_fov=None,
+            camera=None,
         )
         compile(script, "<render_script>", "exec")
 

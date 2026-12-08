@@ -7,6 +7,90 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed — the standard camera now frames the scene in every renderer
+
+Each catalog scene has one standard camera, and it is the only thing that makes
+different renderers look at the same view. For a scene downloaded as a mesh,
+the two adapters that place it — Blender Cycles and Mitsuba 3 — were not
+rendering the view it describes, and Cycles was mostly rendering nothing.
+
+- **Cycles placed the camera in the wrong coordinate frame.** Catalog cameras
+  are Y-up, like the OBJ, PLY and glTF files they frame. Blender is Z-up, and
+  its OBJ importer rotates the geometry with `(x, y, z) → (x, −z, y)`; the
+  camera was placed at its raw coordinates. On the Stanford Bunny it pointed
+  past the model, and every Cycles render was an empty background. **This is
+  why the Cornell Box and Stanford Bunny runs in `data/benchmarks/_raw/` were
+  identical across sample counts** and were withheld as degenerate without a
+  cause being found. The camera now receives exactly the importer's rotation;
+  the PLY, STL and FBX importers, whose axes otherwise default differently, are
+  pinned to the same one; and the look-at honours the catalog's `up` vector
+  instead of assuming one. The conversion runs in Python rather than inside
+  Blender, so CI tests it.
+- **Both adapters applied the field of view to the wrong axis.**
+  `schemas/scene.schema.json` defines `fov` as vertical. Blender's default
+  sensor fit and Mitsuba's default `fov_axis` both apply it horizontally, so a
+  16:9 frame was narrower than specified by its aspect ratio. Both now apply it
+  vertically.
+- **Two catalog cameras were in the wrong units.** The Cornell Box camera,
+  `(278, 273, −800)`, belongs to the original 0–555 Cornell dataset, while the
+  OBJ the catalog downloads spans ±1 — the box would have covered a few
+  pixels. It is now the view of Benedikt Bitterli's scene files, which are the
+  catalog's PBRT and Mitsuba sources for the same scene: `(0, 1, 6.8)` at 19.5°.
+  A mesh-based renderer now sees what PBRT and Mitsuba see. Sponza's camera
+  assumed metres, but its OBJ is in centimetres, putting the eye 2 cm above the
+  floor; it is scaled ×100 to the composition it described.
+- The studio key light that Cycles adds to scenes without lights was placed and
+  sized in absolute units for a metre-scale scene, which left centimetre-scale
+  Sponza lit by a 3 cm light. It now scales with the camera's distance from its
+  target: unchanged at the original 10 units, and the same irradiance at the
+  target at any scale.
+- The schema's `camera` description now states the convention all of this
+  depends on: scene coordinates and units, Y-up, transformed exactly as the
+  geometry is by any renderer that imports into another frame.
+
+Verified on real renders of the catalog scenes. The Stanford Bunny now renders
+with silhouettes that agree between Cycles and Mitsuba (IoU 0.95, centroids one
+pixel apart), where Cycles previously produced an empty frame. Cycles' render of
+the Cornell Box OBJ lines up with PBRT's render of Bitterli's scene.
+`python/tests/integration/test_camera_agreement.py` renders an off-centre cube,
+compares its silhouette with the exact pinhole projection of its camera, and
+compares Cycles with Mitsuba; both tests fail against the previous adapters.
+They need real renderers, so they skip in CI and run wherever Blender is
+installed.
+
+### Changed — the published Sponza benchmark is re-measured
+
+The catalog's only published benchmark, `sponza-blender-cycles-m5max`, was
+rendered by the camera described above: 2 cm above the floor. It is re-measured
+with the corrected camera on the same machine and with the same procedure:
+1920×1080, CPU, a convergence run at 1–256 spp measured against a 1024-spp
+render, published through `scripts/compute_benchmarks_from_renders.py`. Its run
+record in `data/benchmarks/_raw/sponza/` is replaced with the new run.
+
+The 256-spp render now takes 72.6 s (was 61.2 s) with a 2.18 GB peak, and
+reaches 62.91 dB PSNR and 0.99974 SSIM against the 1024-spp render (was
+67.41 dB and 0.99993). The old figures are not a baseline to regress from: most
+of the old frame was sky seen through an arch and floor seen edge-on, both
+nearly uniform, which converge quickly.
+
+`scripts/compute_benchmarks_from_renders.py` now publishes the operating system
+each run reported, rather than the one its hardware profile was written against.
+
+### Known issues — found while tracing the camera
+
+- **Published records report the settings requested, not the ones rendered.**
+  The PBRT adapter cannot set resolution (`pbrt` has no such flag) and the
+  Mitsuba adapter does not pass `resx`/`resy` to XML scenes, so both render the
+  Cornell Box at the scene file's 1024×1024; appleseed never receives the
+  sample count. `renderscope publish` still records the requested 1920×1080 for
+  all of them, so their render times would sit side by side on the dashboard as
+  if comparable.
+- The OSPRay adapter ignores the catalog camera entirely.
+- Cycles adds its studio lights to any scene without a light *object*,
+  including the Cornell Box, whose light is an emissive mesh.
+- Mitsuba's OBJ loader rejects the Cornell Box OBJ (relative face indices); the
+  adapter uses the scene's Mitsuba XML instead, so benchmarks are unaffected.
+
 ### Fixed — two faults the repository's first pull request exposed
 
 Opening a pull request at last ran code paths that had never executed.

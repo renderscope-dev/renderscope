@@ -200,18 +200,24 @@ class MitsubaAdapter(RendererAdapter):
                         "radiance": {"type": "rgb", "value": [0.8, 0.78, 0.72]},
                     },
                 }
-                # Add camera from settings if available
+                # Add camera from settings if available.  Mitsuba loads the
+                # mesh in its own Y-up coordinates, which is the frame the
+                # catalog camera is written in, so it is used unconverted.
                 cam_pos = settings.extra.get("camera_position")
                 cam_target = settings.extra.get("camera_target")
-                cam_fov = settings.extra.get("camera_fov", 45)
+                cam_up = settings.extra.get("camera_up") or [0, 1, 0]
+                cam_fov = settings.extra.get("camera_fov")
                 if cam_pos and cam_target:
                     w = settings.width or 1920
                     h = settings.height or 1080
                     scene_dict["sensor"] = {
                         "type": "perspective",
-                        "fov": float(cam_fov),
+                        "fov": float(cam_fov if cam_fov is not None else 45),
+                        # The catalog's fov is vertical; Mitsuba applies it to
+                        # the x axis unless told otherwise.
+                        "fov_axis": "y",
                         "to_world": mi.ScalarTransform4f.look_at(
-                            origin=cam_pos, target=cam_target, up=[0, 1, 0]
+                            origin=cam_pos, target=cam_target, up=cam_up
                         ),
                         "film": {"type": "hdrfilm", "width": w, "height": h},
                     }

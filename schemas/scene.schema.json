@@ -273,7 +273,7 @@
     },
     "camera": {
       "type": "object",
-      "description": "Standard camera position for consistent benchmarking.",
+      "description": "Standard camera for consistent benchmarking, in the scene's own coordinates and units: Y-up, exactly as its OBJ, PLY and glTF sources store them. A renderer that imports the scene into another frame (Blender is Z-up) must transform the camera exactly as it transforms the geometry.",
       "additionalProperties": false,
       "properties": {
         "position": {
